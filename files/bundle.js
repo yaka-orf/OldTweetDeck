@@ -100,7 +100,7 @@ document.body.addEventListener("click", function (e) {
         var xhr = new XMLHttpRequest();
         xhr.open(
             "POST",
-            `https://${location.hostname}/i/api/graphql/aoDbu3RHznuiSkQ9aNM67Q/CreateBookmark`,
+            `https://api.${location.hostname}/graphql/aoDbu3RHznuiSkQ9aNM67Q/CreateBookmark`,
             true
         );
         xhr.setRequestHeader("X-Twitter-Active-User", "yes");
@@ -1100,7 +1100,12 @@ document.body.addEventListener("click", function (e) {
                         t.user_mentions && t.user_mentions.length
                             ? o(e, t.user_mentions)
                             : (t.user_mentions = []),
-                        (t.cashtags = twttrTxt.extractCashtagsWithIndices(e));
+                        (t.smarttags = S.extractSmartTagEntities(e, t)),
+                        (t.cashtags = twttrTxt.extractCashtagsWithIndices(e).filter((entity) =>
+                            !t.smarttags.some((tag) =>
+                                entity.indices[0] < tag.indices[1] && entity.indices[1] > tag.indices[0]
+                            )
+                        ));
                     for (n = 0, s = (i = S.extractMentionEntities(e)).length; n < s; n++) {
                         r = i[n];
                         (a = S.getEntityOverlap(r, t))
@@ -1110,6 +1115,26 @@ document.body.addEventListener("click", function (e) {
                             : false && t.user_mentions.push(r); // weird bug that adds mentions randomly
                     }
                     return t;
+                },
+                extractSmartTagEntities: function (text, entities) {
+                    const tags = [];
+                    if (!Array.isArray(entities.smarttags)) return tags;
+                    for (const entry of entities.smarttags) {
+                        const ticker = entry?.tag?.info?.info?.ticker;
+                        const assetId = entry?.tag?.rest_id;
+                        const publicPost = entry?.publicPost;
+                        if ((typeof ticker !== "string" || !ticker) && !publicPost) continue;
+                        if (typeof assetId !== "string" || !assetId) continue;
+                        if (!Array.isArray(entry.indices) || entry.indices.length !== 2) continue;
+                        const [start, end] = entry.indices;
+                        if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) continue;
+                        const tag = { ticker, assetId, publicPost, indices: [start, end] };
+                        twttrTxt.modifyIndicesFromUnicodeToUTF16(text, [tag]);
+                        if (text.slice(...tag.indices) !== entry.text || S.getEntityOverlap(tag, entities)) continue;
+                        if (tags.some((other) => tag.indices[0] < other.indices[1] && tag.indices[1] > other.indices[0])) continue;
+                        tags.push(tag);
+                    }
+                    return tags;
                 },
                 extractMentionEntities: function (e) {
                     var t = twttrTxt.extractMentionsOrListsWithIndices(e);
@@ -1155,7 +1180,7 @@ document.body.addEventListener("click", function (e) {
                         o,
                         l = "",
                         c = []
-                            .concat(t.urls, t.media, t.user_mentions, t.hashtags, t.cashtags)
+                            .concat(t.urls, t.media, t.user_mentions, t.hashtags, t.cashtags, t.smarttags)
                             .filter(Boolean);
                     c.sort(function (e, t) {
                         return t.indices[0] - e.indices[0];
@@ -1197,6 +1222,8 @@ document.body.addEventListener("click", function (e) {
                                               : null,
                                       }),
                                       (a = TD.ui.template.render("text/search_link", o)))
+                                    : r.assetId
+                                    ? (a = S.createSmartTagAnchor(r))
                                     : r.cashtag &&
                                       ((o = {
                                           searchTerm: r.cashtag,
@@ -1222,6 +1249,15 @@ document.body.addEventListener("click", function (e) {
                             i = e.trim().match(y);
                         return i && i[1] && (t = i[1]), t;
                     }
+                },
+                createSmartTagAnchor: function (tag) {
+                    if (tag.publicPost) {
+                        const { screenName, id } = tag.publicPost;
+                        return `<otd-smart-tag data-screen-name="${S.clean(screenName)}" data-post-id="${S.clean(id)}">${S.clean(tag.assetId)}</otd-smart-tag>`;
+                    }
+                    const label = "$" + tag.ticker.replace(/^\$/, "");
+                    const href = smartTagSearchUrl(label, tag.assetId).replace("&", "&amp;");
+                    return `<a href="${href}" rel="url noopener noreferrer" target="_blank">${S.clean(label)}</a>`;
                 },
                 createUrlAnchor: function (e) {
                     var t,
@@ -7975,7 +8011,7 @@ document.body.addEventListener("click", function (e) {
                 return e.messageRecipients.length >= e.attr.maxRecipients;
             },
             getMaxAllowedImages: function (e) {
-                return "message" === e.tweetType ? 1 : 4;
+                return "message" === e.tweetType ? 1 : 20;
             },
             shouldSetNewReplyTo: function (e) {
                 return !e.inReplyTo;
@@ -13752,6 +13788,7 @@ document.body.addEventListener("click", function (e) {
                         urls: t.urls,
                         user_mentions: t.user_mentions,
                         cashtags: t.cashtags,
+                        smarttags: t.smarttags,
                         media: t.media,
                     };
                 return (
@@ -14298,8 +14335,8 @@ document.body.addEventListener("click", function (e) {
                     e +
                     `;path=/;domain=.${location.hostname};max-age=15768000;secure;samesite=none`;
             };
-        (t.setTweetDeckLegacyVersionCookie = function () {
-            s("legacy");
+        (t.clearTweetDeckVersionCookie = function () {
+            document.cookie = `${n}=;path=/;domain=.${location.hostname};max-age=0;secure;samesite=none`;
         }),
             (t.setTweetDeckGryphonVersionCookie = function () {
                 s("beta");
@@ -15448,7 +15485,7 @@ document.body.addEventListener("click", function (e) {
                 return "video/mp4" === e.type;
             }),
             (t.getMaxAllowedFiles = function () {
-                return 4;
+                return 20;
             }),
             (t.getMaxAllowedSize = function () {
                 return (arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : {}).bytes
@@ -18281,7 +18318,7 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '<div class="js-media-gif-container media-item nbfc {{thumbSizeClass}}" style="background-image: url({{imageSrc}})"> {{#isGifActive}} <video class="js-media-gif media-item-gif full-width block {{#isPossiblySensitive}}is-invisible{{/isPossiblySensitive}}" {{#withAutoplay}}autoplay{{/withAutoplay}}  loop src="{{src}}"> <source video-src="{{src}}" type="{{contentType}}" src="{{src}}"> </video> <div class="gif-badge"><i class="sprite sprite-gif"></i></div> <a class="js-gif-pause is-actionable gif-pause" rel="pause"><i class="sprite sprite-gif-pause"></i></a> <a class="js-gif-play pin-all gif-play" rel="play">{{> media/video_overlay}}</a> {{/isGifActive}} {{^isGifActive}} <div class="media-item-gif full-width block" /> {{/isGifActive}} </div>');
+                '{{#isGalleryView}} <video autoplay loop muted playsinline poster="{{imageSrc}}" style="max-width: 90vw; max-height: min(410px, calc(100vh - 220px));"> <source src="{{src}}" type="{{contentType}}"> </video> {{/isGalleryView}} {{^isGalleryView}} <div class="js-media-gif-container media-item nbfc {{^isGridGif}}{{thumbSizeClass}}{{/isGridGif}}" data-media-entity-id="{{mediaId}}" style="background-image: url({{imageSrc}})"> {{#isGifActive}} {{#isGridGif}} <a class="js-media-image-link pin-all block" href="{{url}}" rel="mediaPreview" target="_blank" data-media-entity-id="{{mediaId}}"> {{/isGridGif}} <video class="js-media-gif media-item-gif full-width block {{#isPossiblySensitive}}is-invisible{{/isPossiblySensitive}}" {{#withAutoplay}}autoplay{{/withAutoplay}} {{#isGridGif}}muted playsinline preload="none" poster="{{imageSrc}}"{{/isGridGif}} loop src="{{src}}"> <source video-src="{{src}}" type="{{contentType}}" src="{{src}}"> </video> {{#isGridGif}} </a> {{/isGridGif}} <div class="gif-badge"><i class="sprite sprite-gif"></i></div> <a class="js-gif-pause is-actionable gif-pause" rel="pause"><i class="sprite sprite-gif-pause"></i></a> <a class="js-gif-play pin-all gif-play" rel="play">{{> media/video_overlay}}</a> {{/isGifActive}} {{^isGifActive}} <div class="media-item-gif full-width block"></div> {{/isGifActive}} </div> {{/isGalleryView}}');
     },
     function (e, t, i) {
         "use strict";
@@ -18939,19 +18976,19 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '<div class="media-image-container {{#isMediaPreviewCompact}}media-image-container-compact{{/isMediaPreviewCompact}} block position-rel"> <a class="js-media-image-link {{#needsSecureUrl}}js-needs-secure-url{{/needsSecureUrl}} pin-all media-image block {{#isPossiblySensitive}}is-invisible{{/isPossiblySensitive}}" {{#needsSecureUrl}}data-original-url="{{mediaPreviewSrc}}{{imageSrc}}"{{/needsSecureUrl}} {{^needsSecureUrl}}style="background-image:url({{mediaPreviewSrc}}{{imageSrc}})"{{/needsSecureUrl}} href="{{url}}" rel="mediaPreview" target="_blank" data-media-entity-id="{{mediaId}}" title="{{altText}}" ></a> </div>');
+                '<div class="media-image-container {{#isMediaPreviewCompact}}media-image-container-compact{{/isMediaPreviewCompact}} block position-rel"> {{#isAnimatedGif}} <div class="js-media-preview-container pin-all media-image is-gif {{^withAutoplay}}is-paused{{/withAutoplay}} {{#isPossiblySensitive}}js-media-sensitive-content is-invisible{{/isPossiblySensitive}}"> {{#getAnimatedGifForGrid}} {{> media/animated_gif}} {{/getAnimatedGifForGrid}} </div> {{/isAnimatedGif}} {{^isAnimatedGif}} <a class="js-media-image-link {{#needsSecureUrl}}js-needs-secure-url{{/needsSecureUrl}} pin-all media-image block {{#isPossiblySensitive}}is-invisible{{/isPossiblySensitive}}" {{#needsSecureUrl}}data-original-url="{{mediaPreviewSrc}}"{{/needsSecureUrl}} {{^needsSecureUrl}}style="background-image:url({{mediaPreviewSrc}})"{{/needsSecureUrl}} href="{{url}}" rel="mediaPreview" target="_blank" data-media-entity-id="{{mediaId}}" title="{{altText}}"> {{#isVideo}}{{> media/video_overlay}}{{/isVideo}} </a> {{/isAnimatedGif}} </div>');
     },
     function (e, t, i) {
         "use strict";
         i.r(t),
             (t.default =
-                '{{#withMediaPreview}} {{#hasMedia}} {{#isMediaPreviewLarge}} <div class="js-media position-rel item-box-full-bleed margin-tm {{#isMediaGridContent}}media-size-large-height{{/isMediaGridContent}} {{#dataminr}}dataminr-large-preview{{/dataminr}}" data-key="{{id}}"> {{#isMediaGridContent}} <div class="media-caret"></div> <div class="media-grid-{{mediaLength}}"> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{#isPossiblySensitive}} {{> status/media_sensitive}} {{/isPossiblySensitive}} {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{>status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}} </div> {{/isMediaPreviewLarge}} {{/hasMedia}} {{/withMediaPreview}}');
+                '{{#withMediaPreview}} {{#hasMedia}} {{#isMediaPreviewLarge}} <div class="js-media position-rel item-box-full-bleed margin-tm {{#isMediaGridContent}}media-size-large-height{{/isMediaGridContent}} {{#dataminr}}dataminr-large-preview{{/dataminr}}" data-key="{{id}}"> {{#isMediaGridContent}} <div class="media-caret"></div> <div class="media-grid-{{mediaLength}}"{{#mediaMoreCount}} data-more="+{{mediaMoreCount}}"{{/mediaMoreCount}}> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{#isPossiblySensitive}} {{> status/media_sensitive}} {{/isPossiblySensitive}} {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{>status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}} </div> {{/isMediaPreviewLarge}} {{/hasMedia}} {{/withMediaPreview}}');
     },
     function (e, t, i) {
         "use strict";
         i.r(t),
             (t.default =
-                '{{#isMediaGridContent}} <div class="media-grid-{{mediaLength}}"> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{#isPossiblySensitive}} {{> status/media_sensitive}} {{/isPossiblySensitive}} {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{> status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}}');
+                '{{#isMediaGridContent}} <div class="media-grid-{{mediaLength}}"{{#mediaMoreCount}} data-more="+{{mediaMoreCount}}"{{/mediaMoreCount}}> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{#isPossiblySensitive}} {{> status/media_sensitive}} {{/isPossiblySensitive}} {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{> status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}}');
     },
     function (e, t, i) {
         "use strict";
@@ -18969,7 +19006,7 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '<div class="media-grid-{{mediaLength}}"> {{#getUniqueMedia}} {{{renderMediaGridView}}} {{/getUniqueMedia}} {{> status/media_sensitive}} </div>');
+                '<div class="media-grid-{{mediaLength}}"{{#mediaMoreCount}} data-more="+{{mediaMoreCount}}"{{/mediaMoreCount}}> {{#getUniqueMedia}} {{{renderMediaGridView}}} {{/getUniqueMedia}} {{> status/media_sensitive}} </div>');
     },
     function (e, t, i) {
         "use strict";
@@ -19029,7 +19066,7 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '{{#chirp}} {{#reasonText}} <div class="margin-bl padding-as srt-error-msg"> {{reasonText}} </div> {{/reasonText}} <div class="padding-b--5 flex flex-row flex-align--center"> <span class="no-wrap flex-grow--1 txt-size--13">{{ formattedTime }}</span> {{#canEdit}} <a href="#" rel="edit"><i class="icon icon-edit padding-r--10"></i></a> {{/canEdit}} <a href="#" rel="destroy"><i class="icon icon-trash"></i></a> </div> <div class="padding-al br--4 scheduled-tweet"> {{#updates}} {{>status/scheduled_tweet_single_header}} {{/updates}} <div class="txt-size-variable--12">{{{getReplyContext}}}</div> {{#hasText}} <p class="with-linebreaks">{{{htmlText}}} {{#attachmentUrl}}{{attachmentUrl}}{{/attachmentUrl}}</p> {{/hasText}} {{#hasMedia}} <div class="js-media media-preview position-rel media-size-medium {{#isMediaGridContent}}media-grid-container{{/isMediaGridContent}} {{#inBox}}is-hidden{{/inBox}}" data-key="{{id}}"> {{#isMediaGridContent}} <div class="media-grid-{{mediaLength}}"> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{>status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}} </div> {{/hasMedia}} </div> {{/chirp}}');
+                '{{#chirp}} {{#reasonText}} <div class="margin-bl padding-as srt-error-msg"> {{reasonText}} </div> {{/reasonText}} <div class="padding-b--5 flex flex-row flex-align--center"> <span class="no-wrap flex-grow--1 txt-size--13">{{ formattedTime }}</span> {{#canEdit}} <a href="#" rel="edit"><i class="icon icon-edit padding-r--10"></i></a> {{/canEdit}} <a href="#" rel="destroy"><i class="icon icon-trash"></i></a> </div> <div class="padding-al br--4 scheduled-tweet"> {{#updates}} {{>status/scheduled_tweet_single_header}} {{/updates}} <div class="txt-size-variable--12">{{{getReplyContext}}}</div> {{#hasText}} <p class="with-linebreaks">{{{htmlText}}} {{#attachmentUrl}}{{attachmentUrl}}{{/attachmentUrl}}</p> {{/hasText}} {{#hasMedia}} <div class="js-media media-preview position-rel media-size-medium {{#isMediaGridContent}}media-grid-container{{/isMediaGridContent}} {{#inBox}}is-hidden{{/inBox}}" data-key="{{id}}"> {{#isMediaGridContent}} <div class="media-grid-{{mediaLength}}"{{#mediaMoreCount}} data-more="+{{mediaMoreCount}}"{{/mediaMoreCount}}> {{#getMedia}} {{> status/media_image_container}} {{/getMedia}} </div> {{/isMediaGridContent}} {{^isMediaGridContent}} {{#getMedia}} {{>status/media_thumb}} {{/getMedia}} {{/isMediaGridContent}} </div> {{/hasMedia}} </div> {{/chirp}}');
     },
     function (e, t, i) {
         "use strict";
@@ -19083,7 +19120,7 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '{{<stream_item}} {{$stream_item_data}} {{#chirp}} data-key="{{key}}{{id}}" data-account-key="{{#account}}{{getKey}}{{/account}}" data-tweet-id="{{#getMainTweet}}{{id}}{{/getMainTweet}}" {{/chirp}} {{/stream_item_data}} {{$content}} {{#chirp}} <div class="js-tweet tweet-detail {{#isFavorite}}is-favorite{{/isFavorite}} {{#isRetweeted}}is-retweet{{/isRetweeted}} {{#quotedTweet}}is-quote-tweet{{/quotedTweet}} {{#isInThread}}{{#hasReplies}}js-has-replies {{#indentedChirp}}margin-l--46{{/indentedChirp}}{{/hasReplies}}{{/isInThread}}"> <div class="{{^indentedChirp}}margin-b--10{{/indentedChirp}} {{#indentedChirp}}margin-l---46{{/indentedChirp}}"> {{#getMainUser}} {{> account_summary }} {{/getMainUser}} </div> {{^isInThread}} <div class="txt-size-variable--12 margin-b--2"> {{{getReplyContext}}} </div> {{/isInThread}} {{#indentedChirp}} <div class="thread margin-t--4"></div> {{/indentedChirp}} <p class="js-tweet-text tweet-text txt-size-variable--18 margin-b--10 with-linebreaks{{#translation}} tweet-translation-original-text margin-bn{{/translation}}{{#indentedChirp}} padding-t--10{{/indentedChirp}}" lang="{{lang}}">{{{htmlText}}}</p> {{#translation}}{{>status/tweet_translation}}{{/translation}} {{#isTranslatable}}{{^translation}}<a class="js-translate-call-to-action txt-mute" href="#" rel="translateTweet">{{_i}}Translate Tweet{{/i}}</a>{{/translation}}{{/isTranslatable}} {{#getMainTweet}} <div class="js-tweet-media tweet-detail-media margin-v--15 margin-h--0 is-hidden {{#user}}{{#isProtected}}is-protected{{/isProtected}}{{/user}}"></div> {{^hasMedia}} {{#quotedTweet}} {{{ renderQuoted }}} {{/quotedTweet}} {{/hasMedia}} {{#quotedTweetMissing}} {{! placeholder to be replaced when quoted tweet is fetched}} <div class="js-attachment-tweet"> {{>status/attachment_tweet}} </div> {{/quotedTweetMissing}} <div class="js-card-container"></div> <div class="margin-tl txt-mute txt-size-variable--12"> <a href="{{getChirpURL}}" rel="url" target="_blank">{{createdPrettyFull}}</a> &middot; <a href="{{sourceUrl}}" rel="url" target="_blank">{{sourceNoHTML}}</a> </div> {{#hasLocationData}} <div class="margin-bl txt-mute txt-size-variable--12 tweet-location"> <a href="{{getLocationURL}}" rel="url" target="_blank"><i class="icon icon-base-valigned icon-geo"></i>{{getLocationFullName}}</a> </div> {{/hasLocationData}} <footer> <div class="js-tweet-stats"></div> {{> status/tweet_detail_actions}} </footer> {{/getMainTweet}} </div> <div class="js-detail-view-inline detail-view-inline item-box-full-bleed padding-axl scroll-conversation {{^isInThread}}dark-border-top{{/isInThread}} {{#indentedChirp}}dark-border margin-l--46{{/indentedChirp}}"> <div rel="reply" class="js-detail-view-inline-text detail-view-inline-text padding-h--15 padding-v--10 inline-block full-width txt-ellipsis br--20">{{_i}}Reply to{{/i}} {{mentions}}</div> </div> {{#dataminr}} <a class="js-skip-to-replies is-hidden is-actionable link-complex block item-box-full-bleed padding-hxl padding-bl scroll-conversation" rel="skipToReplies"> &#8595; <span class="link-complex-target align-middle">{{_i}}Skip to replies{{/i}}</span> </a> {{/dataminr}} {{/chirp}} {{/content}} {{/stream_item}}');
+                '{{<stream_item}} {{$stream_item_data}} {{#chirp}} data-key="{{key}}{{id}}" data-account-key="{{#account}}{{getKey}}{{/account}}" data-tweet-id="{{#getMainTweet}}{{id}}{{/getMainTweet}}" {{/chirp}} {{/stream_item_data}} {{$content}} {{#chirp}} <div class="js-tweet tweet-detail {{#isFavorite}}is-favorite{{/isFavorite}} {{#isRetweeted}}is-retweet{{/isRetweeted}} {{#quotedTweet}}is-quote-tweet{{/quotedTweet}} {{#isInThread}}{{#hasReplies}}js-has-replies {{#indentedChirp}}margin-l--46{{/indentedChirp}}{{/hasReplies}}{{/isInThread}}"> <div class="{{^indentedChirp}}margin-b--10{{/indentedChirp}} {{#indentedChirp}}margin-l---46{{/indentedChirp}}"> {{#getMainUser}} {{> account_summary }} {{/getMainUser}} </div> {{^isInThread}} <div class="txt-size-variable--12 margin-b--2"> {{{getReplyContext}}} </div> {{/isInThread}} {{#indentedChirp}} <div class="thread margin-t--4"></div> {{/indentedChirp}} <p class="js-tweet-text tweet-text txt-size-variable--18 margin-b--10 with-linebreaks{{#translation}} tweet-translation-original-text margin-bn{{/translation}}{{#indentedChirp}} padding-t--10{{/indentedChirp}}" lang="{{lang}}">{{{htmlText}}}</p> {{#translation}}{{>status/tweet_translation}}{{/translation}} {{#isTranslatable}}{{^translation}}<a class="js-translate-call-to-action txt-mute" href="#" rel="translateTweet">{{_i}}Translate Tweet{{/i}}</a>{{/translation}}{{/isTranslatable}} {{#getMainTweet}} <div class="js-tweet-media tweet-detail-media margin-v--15 margin-h--0 is-hidden {{#user}}{{#isProtected}}is-protected{{/isProtected}}{{/user}}"></div> {{#quotedTweet}} {{{ renderQuoted }}} {{/quotedTweet}} {{#quotedTweetMissing}} {{! placeholder to be replaced when quoted tweet is fetched}} <div class="js-attachment-tweet"> {{>status/attachment_tweet}} </div> {{/quotedTweetMissing}} <div class="js-card-container"></div> <div class="margin-tl txt-mute txt-size-variable--12"> <a href="{{getChirpURL}}" rel="url" target="_blank">{{createdPrettyFull}}</a> &middot; <a href="{{sourceUrl}}" rel="url" target="_blank">{{sourceNoHTML}}</a> </div> {{#hasLocationData}} <div class="margin-bl txt-mute txt-size-variable--12 tweet-location"> <a href="{{getLocationURL}}" rel="url" target="_blank"><i class="icon icon-base-valigned icon-geo"></i>{{getLocationFullName}}</a> </div> {{/hasLocationData}} <footer> <div class="js-tweet-stats"></div> {{> status/tweet_detail_actions}} </footer> {{/getMainTweet}} </div> <div class="js-detail-view-inline detail-view-inline item-box-full-bleed padding-axl scroll-conversation {{^isInThread}}dark-border-top{{/isInThread}} {{#indentedChirp}}dark-border margin-l--46{{/indentedChirp}}"> <div rel="reply" class="js-detail-view-inline-text detail-view-inline-text padding-h--15 padding-v--10 inline-block full-width txt-ellipsis br--20">{{_i}}Reply to{{/i}} {{mentions}}</div> </div> {{#dataminr}} <a class="js-skip-to-replies is-hidden is-actionable link-complex block item-box-full-bleed padding-hxl padding-bl scroll-conversation" rel="skipToReplies"> &#8595; <span class="link-complex-target align-middle">{{_i}}Skip to replies{{/i}}</span> </a> {{/dataminr}} {{/chirp}} {{/content}} {{/stream_item}}');
     },
     function (e, t, i) {
         "use strict";
@@ -19151,7 +19188,7 @@ document.body.addEventListener("click", function (e) {
         "use strict";
         i.r(t),
             (t.default =
-                '<div class="js-tweet tweet {{#isFavorite}}is-favorite{{/isFavorite}} {{#isRetweeted}}is-retweet{{/isRetweeted}} {{#isInConvo}}is-conversation{{/isInConvo}} {{#isMinimalist}}is-minimalist{{/isMinimalist}} {{#quotedTweet}}is-quote-tweet{{/quotedTweet}} {{#quotedTweetMissing}}is-quote-tweet{{/quotedTweetMissing}} {{#withContentMute}}txt-mute{{/withContentMute}} {{#hasReplies}}js-has-replies{{/hasReplies}}"> {{#isRetweetedStatus}} <div class="tweet-context txt-size-variable--12 txt-mute padding-bs"> <div class="obj-left item-img"> <i class="pull-right icon icon-retweet-filled icon-small-context icon-retweet-color txt-size--16"></i> </div> <div class="nbfc"> {{#user}} <a href="{{getProfileURL}}" rel="user" target="_blank">{{{emojifiedName}}}</a>{{_i}} Retweeted{{/i}} {{/user}} </div> </div> {{/isRetweetedStatus}} <header class="tweet-header js-tweet-header flex flex-row flex-align--baseline"> {{#getMainUser}} {{>status/tweet_single_header}} {{/getMainUser}} {{#getMainTweet}} {{>status/tweet_timestamp}} {{/getMainTweet}} </header> {{#isInConvo}} {{#hasReplies}} <div class="thread"></div> {{/hasReplies}} {{/isInConvo}} <div class="tweet-body js-tweet-body"> {{^isInThread}} {{#getMainTweet}} <div class="nbfc txt-size-variable--12 txt-ellipsis"> {{{ getReplyContext }}} </div> {{/getMainTweet}} {{/isInThread}} <p class="js-tweet-text tweet-text {{#withLinebreaks}}with-linebreaks{{/withLinebreaks}} {{#translation}}tweet-translation-original-text margin-bn{{/translation}}" lang="{{lang}}">{{{htmlText}}}</p> <div class="js-card-container"></div> {{^hasMedia}} {{#quotedTweet}} {{{ renderQuoted }}} {{/quotedTweet}} {{#isInThread}} <div class="margin-b--5"></div> {{/isInThread}} {{/hasMedia}} {{#quotedTweetMissing}} {{>status/quoted_tweet_missing}} {{/quotedTweetMissing}} {{#translation}}{{>status/tweet_translation}}{{/translation}} {{>status/tweet_media_wrapper}} </div> {{>status/tweet_single_footer}} <div class="js-show-this-thread"> {{^isInConvo}} {{#isInThread}} {{^inDialog}} <p class="color-twitter-blue txt-link txt-ellipsis link-complex-target margin-t--5">{{_i}}Show this thread{{/i}}</p> {{/inDialog}} {{#inDialog}} <p class="txt-mute">{{_i}}Show this thread{{/i}}</p> {{/inDialog}} {{/isInThread}} {{/isInConvo}} </div> </div>');
+                '<div class="js-tweet tweet {{#isFavorite}}is-favorite{{/isFavorite}} {{#isRetweeted}}is-retweet{{/isRetweeted}} {{#isInConvo}}is-conversation{{/isInConvo}} {{#isMinimalist}}is-minimalist{{/isMinimalist}} {{#quotedTweet}}is-quote-tweet{{/quotedTweet}} {{#quotedTweetMissing}}is-quote-tweet{{/quotedTweetMissing}} {{#withContentMute}}txt-mute{{/withContentMute}} {{#hasReplies}}js-has-replies{{/hasReplies}}"> {{#isRetweetedStatus}} <div class="tweet-context txt-size-variable--12 txt-mute padding-bs"> <div class="obj-left item-img"> <i class="pull-right icon icon-retweet-filled icon-small-context icon-retweet-color txt-size--16"></i> </div> <div class="nbfc"> {{#user}} <a href="{{getProfileURL}}" rel="user" target="_blank">{{{emojifiedName}}}</a>{{_i}} Retweeted{{/i}} {{/user}} </div> </div> {{/isRetweetedStatus}} <header class="tweet-header js-tweet-header flex flex-row flex-align--baseline"> {{#getMainUser}} {{>status/tweet_single_header}} {{/getMainUser}} {{#getMainTweet}} {{>status/tweet_timestamp}} {{/getMainTweet}} </header> {{#isInConvo}} {{#hasReplies}} <div class="thread"></div> {{/hasReplies}} {{/isInConvo}} <div class="tweet-body js-tweet-body"> {{^isInThread}} {{#getMainTweet}} <div class="nbfc txt-size-variable--12 txt-ellipsis"> {{{ getReplyContext }}} </div> {{/getMainTweet}} {{/isInThread}} <p class="js-tweet-text tweet-text {{#withLinebreaks}}with-linebreaks{{/withLinebreaks}} {{#translation}}tweet-translation-original-text margin-bn{{/translation}}" lang="{{lang}}">{{{htmlText}}}</p> <div class="js-card-container"></div> {{#translation}}{{>status/tweet_translation}}{{/translation}} {{>status/tweet_media_wrapper}} {{#quotedTweet}} {{{ renderQuoted }}} {{/quotedTweet}} {{^hasMedia}}{{#isInThread}} <div class="margin-b--5"></div> {{/isInThread}}{{/hasMedia}} {{#quotedTweetMissing}} {{>status/quoted_tweet_missing}} {{/quotedTweetMissing}} </div> {{>status/tweet_single_footer}} <div class="js-show-this-thread"> {{^isInConvo}} {{#isInThread}} {{^inDialog}} <p class="color-twitter-blue txt-link txt-ellipsis link-complex-target margin-t--5">{{_i}}Show this thread{{/i}}</p> {{/inDialog}} {{#inDialog}} <p class="txt-mute">{{_i}}Show this thread{{/i}}</p> {{/inDialog}} {{/isInThread}} {{/isInConvo}} </div> </div>');
     },
     function (e, t, i) {
         "use strict";
@@ -28598,7 +28635,8 @@ document.body.addEventListener("click", function (e) {
                         return e.hasAnimatedGif() || t;
                     });
                 (0, m.default)(this.chirpsWithPlayingGifs, i).forEach(function (e) {
-                    t.ui.unloadGif(e, t.getRenderOptions());
+                    t.ui.unloadGif(e, t.getRenderOptions()),
+                        e.quotedTweet && t.ui.unloadGif(e.quotedTweet, t.getRenderOptions());
                 }, this.ui),
                     i.forEach(function (e) {
                         t.ui.loadGif(e, t.getRenderOptions()),
@@ -30991,9 +31029,10 @@ document.body.addEventListener("click", function (e) {
                 (e._temporaryColumns = {}),
                 (e._taskIndex = {}),
                 (e.getMinimumRefreshPeriod = function (e) {
-                    return this.FEED_TYPE_TO_MINIMUM_REFRESH_PERIOD[e]
-                        ? this.FEED_TYPE_TO_MINIMUM_REFRESH_PERIOD[e]
-                        : this.DEFAULT_MINIMUM_REFRESH_PERIOD;
+                    return getMinimumRefreshPeriod(
+                        e,
+                        this.FEED_TYPE_TO_MINIMUM_REFRESH_PERIOD[e] || this.DEFAULT_MINIMUM_REFRESH_PERIOD
+                    );
                 }),
                 (e.init = function () {
                     h.default.subscribe("/storage/column/feeds_changed", function (t, i, n) {
@@ -31104,6 +31143,7 @@ document.body.addEventListener("click", function (e) {
                 }),
                 (e._setPeriodicTask = function (e) {
                     var t = void 0;
+                    e.minimumPeriod = this.getMinimumRefreshPeriod(e.feedType);
                     try {
                         t = this._calculatePeriod(e);
                     } catch (e) {
@@ -31119,6 +31159,8 @@ document.body.addEventListener("click", function (e) {
                 }),
                 (e._doTaskFactory = function (i) {
                     return function (n) {
+                        i.minimumPeriod !== e.getMinimumRefreshPeriod(i.feedType) &&
+                            e._setPeriodicTask(i);
                         var s = (0, c.default)(i.feeds, function (i, s) {
                             return t(i.state), e._refreshFeed(s, n);
                         });
@@ -31158,7 +31200,7 @@ document.body.addEventListener("click", function (e) {
                                 : o,
                         c =
                             TD.decider.get("faster_notifications") && "interactions" === e.feedType
-                                ? Math.min(15, l)
+                                ? Math.min(Math.max(15, e.minimumPeriod), l)
                                 : l;
                     return (
                         TD.util.metric("feed_scheduler:period:faster:" + e.feedType, [c], "metric"),
@@ -37415,7 +37457,11 @@ document.body.addEventListener("click", function (e) {
                 return TD.decider.get("multi_photo_media_grid") && this.getMedia().length > 1;
             }),
             (TD.services.ChirpBase.prototype.mediaLength = function () {
-                return this.getMedia().length;
+                return Math.min(this.getMedia().length, 4);
+            }),
+            (TD.services.ChirpBase.prototype.mediaMoreCount = function () {
+                var e = this.getMedia().length;
+                return e > 4 ? e - 4 : 0;
             }),
             (TD.services.ChirpBase.prototype.hasImage = function () {
                 return (
@@ -37734,7 +37780,7 @@ document.body.addEventListener("click", function (e) {
                 if (cleanText.endsWith("…")) {
                     if (this.text.length >= 100 && this.text.length < 400) {
                         let id = this.retweetedStatus ? this.retweetedStatus.id : this.id;
-                        this.htmlText += ` <a href="https://twitter.com/${this.user.screenName}/status/${id}" onclick="expandTweet(event, '${id}')" class="expand-tweet" data-clicked="false">Expand tweet</a>`;
+                        this.htmlText += ` <a href="https://twitter.com/${this.user ? this.user.screenName : "i"}/status/${id}" onclick="expandTweet(event, '${id}')" class="expand-tweet" data-clicked="false">Expand tweet</a>`;
                     }
                 }
             }),
@@ -39963,6 +40009,16 @@ document.body.addEventListener("click", function (e) {
                     (0, g.default)(i, function (e) {
                         (0, m.default)(e, t);
                     });
+                var attachments = i.filter(function (media) {
+                    return (
+                        !media.isScheduled &&
+                        !media.referenced_media &&
+                        (media.nativePhotoCapable() ||
+                            media.nativeVideoCapable() ||
+                            media.animatedGifCapable())
+                    );
+                });
+                if (attachments.length > 1) return attachments;
                 var r = TD.services.TwitterMedia._entitiesContainNativeMultiPhoto(i);
                 if (r.length > 0) return r;
                 var a = TD.services.TwitterMedia._entitiesContainMultiPhoto(i);
@@ -40113,6 +40169,7 @@ document.body.addEventListener("click", function (e) {
                 return this;
             }),
             (TD.services.TwitterMedia.prototype.getTwitterPreviewUrl = function () {
+                if (this.isAnimatedGif && !this.isScheduled) return this.entity.media_url_https;
                 var e,
                     t,
                     i = arguments.length > 0 && void 0 !== arguments[0] ? arguments[0] : {},
@@ -40304,19 +40361,24 @@ document.body.addEventListener("click", function (e) {
                     contentType: e.content_type,
                 };
             }),
-            (TD.services.TwitterMedia.prototype.renderAnimatedGifPlaceholder = function (e) {
+            (TD.services.TwitterMedia.prototype.renderAnimatedGifPlaceholder = function (e, isGridGif) {
                 var t = {
+                    mediaId: this.mediaId,
+                    isGridGif: isGridGif,
                     imageSrc: this.getTwitterPreviewUrl(),
                     thumbSizeClass: TD.services.TwitterMedia.thumbSizeClasses[e],
                 };
                 return TD.ui.template.render("media/animated_gif", t);
             }),
-            (TD.services.TwitterMedia.prototype.renderThumb = function (e) {
+            (TD.services.TwitterMedia.prototype.renderThumb = function (e, isGridGif) {
                 var t;
                 if ("twitter" === this.service && "animated_gif" === this.entity.type) {
                     var i = this.chooseVideoVariant();
                     return (
                         (t = {
+                            mediaId: this.mediaId,
+                            url: this.url,
+                            isGridGif: isGridGif,
                             src: i.url,
                             contentType: i.content_type,
                             isGifActive: !0,
@@ -40337,6 +40399,9 @@ document.body.addEventListener("click", function (e) {
                     TD.ui.template.render("status/media_thumb", t)
                 );
             }),
+            (TD.services.TwitterMedia.prototype.getAnimatedGifForGrid = function () {
+                return (0, s.default)({ isGridGif: !0 }, this.getAnimatedGifForPreview());
+            }),
             (TD.services.TwitterMedia.prototype.renderGridView = function (e) {
                 var t = e.isPossiblySensitive,
                     i = {
@@ -40344,9 +40409,12 @@ document.body.addEventListener("click", function (e) {
                         altText: this.getAltText(),
                         isPossiblySensitive: t,
                         url: this.url,
-                        imageSrc: this.small(),
+                        mediaPreviewSrc: this.small(),
                         isVideo: this.isVideo,
-                        thumbClass: TD.services.TwitterMedia.IMAGE_CLASS,
+                        isAnimatedGif: this.isAnimatedGif,
+                        isGifActive: !0,
+                        withAutoplay: !t && TD.settings.getAutoPlayGifs(),
+                        getAnimatedGifForGrid: this.getAnimatedGifForGrid.bind(this),
                     };
                 return TD.ui.template.render("status/media_image_container", i);
             }),
@@ -40488,10 +40556,8 @@ document.body.addEventListener("click", function (e) {
                     s = "twitter" === this.service && this.isVideo;
                 if ("twitter" === this.service && "animated_gif" === this.entity.type)
                     (e = "media/animated_gif"),
-                        (t = {
-                            gifSrc: (i = this.chooseVideoVariant()).url,
-                            contentType: i.content_type,
-                        });
+                        (t = this.getAnimatedGifForPreview()),
+                        (t.isGalleryView = !0);
                 else if (s && this.isScheduled) e = "media/scheduled_video";
                 else if (s) {
                     e = "media/native_video";
@@ -46145,49 +46211,57 @@ document.body.addEventListener("click", function (e) {
                 var t = (arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : {})
                     .mediaPreviewSize;
                 if (!1 !== e.hasMedia()) {
-                    var i = this.getChirpById(e.id).find(".js-media-gif-container");
-                    if (!(i.find(".js-media-gif").length > 0)) {
-                        var n = e.getMedia()[0].renderThumb(t);
-                        i.replaceWith(n);
-                    }
+                    this.getChirpById(e.id).find(".js-media-gif-container").each(function () {
+                        var container = (0, d.default)(this),
+                            media = e.getMedia().find(function (media) {
+                                return media.mediaId === container.attr("data-media-entity-id");
+                            });
+                        if (media && !container.find(".js-media-gif").length)
+                            container.replaceWith(
+                                media.renderThumb(t, container.closest(".media-image").length > 0)
+                            );
+                    });
                 }
             }),
             (TD.ui.Column.prototype.unloadGif = function (e) {
                 var t = (arguments.length > 1 && void 0 !== arguments[1] ? arguments[1] : {})
                     .mediaPreviewSize;
                 if (!1 !== e.hasMedia()) {
-                    var i = this.getChirpById(e.id),
-                        n = i.find(".js-media-gif-container"),
-                        s = e.getMedia()[0].renderAnimatedGifPlaceholder(t);
-                    i.find(".js-media-preview-container").removeClass("is-manually-played"),
-                        this.unloadVideos(n),
-                        n.replaceWith(s);
+                    var column = this;
+                    this.getChirpById(e.id).find(".js-media-gif-container").each(function () {
+                        var container = (0, d.default)(this),
+                            media = e.getMedia().find(function (media) {
+                                return media.mediaId === container.attr("data-media-entity-id");
+                            });
+                        if (!media) return;
+                        container.closest(".js-media-preview-container")
+                            .removeClass("is-manually-played").addClass("is-paused"),
+                            column.unloadVideos(container),
+                            container.replaceWith(media.renderAnimatedGifPlaceholder(
+                                t, container.closest(".media-image").length > 0
+                            ));
+                    });
                 }
             }),
             (TD.ui.Column.prototype.pauseGif = function (e) {
-                var t = this.getChirpById(e.id),
-                    i = t.find(".js-media-preview-container"),
-                    n = t.find(".js-media-gif").get(0);
-                i.hasClass("is-manually-played") ||
-                    (n && !n.paused && n.pause(), i.addClass("is-paused"));
+                this.getChirpById(e.id).find(".js-media-preview-container.is-gif").each(function () {
+                    var container = (0, d.default)(this),
+                        video = container.find(".js-media-gif").get(0);
+                    container.hasClass("is-manually-played") ||
+                        (video && !video.paused && video.pause(), container.addClass("is-paused"));
+                });
             }),
             (TD.ui.Column.prototype.playGifIfNotManuallyPaused = function (e) {
-                var t = this.getChirpById(e.id).find(".js-media-preview-container"),
-                    i = void 0;
-                if (
-                    (TD.settings.getAutoPlayGifs() &&
-                        !t.hasClass("is-manually-paused") &&
-                        t.removeClass("is-paused"),
-                    (i = t.not(".is-paused").find(".js-media-gif").get(0)) && i.paused)
-                ) {
-                    var n = i.play();
-                    n &&
-                        void 0 !== s.default &&
-                        n instanceof s.default &&
-                        n.catch(function (e) {
-                            e.name;
-                        });
-                }
+                this.getChirpById(e.id).find(".js-media-preview-container.is-gif").each(function () {
+                    var container = (0, d.default)(this),
+                        video = container.find(".js-media-gif").get(0);
+                    TD.settings.getAutoPlayGifs() && !container.hasClass("is-manually-paused") &&
+                        container.removeClass("is-paused");
+                    if (video && video.paused && !container.hasClass("is-paused")) {
+                        var playback = video.play();
+                        playback && playback.catch(function () {});
+                    }
+                });
             }),
             (TD.ui.Column.prototype.loadCard = function (e, t) {
                 arguments.length > 2 && void 0 !== arguments[2] && arguments[2];
@@ -52670,7 +52744,7 @@ document.body.addEventListener("click", function (e) {
                         this.processQueryParams(this.initialHref),
                         this.maybeShowWelcomeModal(),
                         this.cleanUrl(),
-                        (0, d.setTweetDeckLegacyVersionCookie)(),
+                        (0, d.clearTweetDeckVersionCookie)(),
                         (0, w.fetchAccountSyncState)().then(function (t) {
                             var i = t.beta_survey_dismissed,
                                 n = t.show_opt_in_modal;
@@ -62337,7 +62411,9 @@ document.body.addEventListener("click", function (e) {
                                               )
                                           )
                                         : i && i.length
-                                        ? i.map(function (e) {
+                                        ? i.filter(function (trend, index, all) {
+                                              return all.findIndex(function (other) { return other.name === trend.name; }) === index;
+                                          }).map(function (e) {
                                               return c.default.createElement(u.TrendContainer, {
                                                   trend: e,
                                                   key: e.name,
@@ -70528,7 +70604,7 @@ document.body.addEventListener("click", function (e) {
                 oneGIF: (0, n.default)("You cannot upload a GIF with other images"),
                 oneVideo: (0, n.default)("You cannot upload a Video with other images"),
                 isScheduling: (0, n.default)(
-                    "You cannot add more than 4 images to a scheduled Tweet"
+                    "You cannot add more than 20 images to a scheduled Tweet"
                 ),
                 isMessaging: (0, n.default)("You cannot add more than 1 image to a message"),
                 reachedLimit: "You cannot add more than {{max}} images",
@@ -70545,7 +70621,7 @@ document.body.addEventListener("click", function (e) {
                 return "message" === e.tweetType;
             },
             getTooltipText: function (e) {
-                if (4 === s.default.getMaxAllowedImages(e)) {
+                if (20 === s.default.getMaxAllowedImages(e)) {
                     if (a(e)) return l.tooltipText.oneGIF;
                     if (o(e)) return l.tooltipText.oneVideo;
                 }
@@ -73899,7 +73975,7 @@ document.body.addEventListener("click", function (e) {
                         r = "video/mp4" === n,
                         o = h.default.render("compose/media_bar_image", {
                             isMediaGridContent: i,
-                            mediaLength: t,
+                            mediaLength: t > 4 ? "many" : t,
                             isVideo: r,
                             isGif: "image/gif" === n,
                             mediaInfo: this.getMediaInfo(),
