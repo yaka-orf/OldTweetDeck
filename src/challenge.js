@@ -5,11 +5,12 @@ let ready = false;
 
 // SOLVER_URL is replaced with the extension's own solver.html by injection.js.
 // The Firefox build has no sandbox page, so it keeps using the hosted solver.
-const OTD_REMOTE_SOLVER = "https://tweetdeck.dimden.dev/solver.html?4";
+const OTD_REMOTE_SOLVER = "https://tweetdeck.dimden.dev/solver.html?5";
 const OTD_IS_FIREFOX = navigator.userAgent.indexOf('Firefox') > -1;
 const OTD_LOCAL_SOLVER = "SOLVER_URL";
 let solverUsingRemote = OTD_IS_FIREFOX;
 let otdSendInit = null;
+let initTimer = null;
 
 let solverIframe = document.createElement('iframe');
 solverIframe.style.position = 'absolute';
@@ -81,6 +82,67 @@ async function readCryptoKey() {
             }
         };
     });
+}
+
+function findChallengeModuleInHtml(html) {
+    let m = html.match(/\[((?:"[\w-]+",?)+)\]\.forEach\(function\(\w+\)\{var href="(https:\/\/abs\.twimg\.com\/[^"]+\/)"\+\w+\+"\.js";[^}]*?createElement\(['"]script['"]\)/);
+    if(!m) return null;
+    let names = m[1].match(/[\w-]+/g);
+    if(!names || names.length !== 1) return null;
+    return `${m[2]}${names[0]}.js`;
+}
+
+async function findChallengeModule(entryUrl) {
+    let queue = [entryUrl];
+    let seen = new Set();
+    while(queue.length && seen.size < 30) {
+        let url = queue.shift();
+        if(seen.has(url)) continue;
+        seen.add(url);
+        let code = await fetch(url).then(res => res.text());
+        if(code.includes('x-client-transaction-id')) {
+            let m = code.match(/import\(["'`](\.{1,2}\/[\w\/-]+\.js)["'`]\)\.then\(\(?(\w+)\)?=>\2\.default\(\)\)/);
+            if(m) return new URL(m[1], url).href;
+        }
+        for(let imp of code.matchAll(/from\s*["'`](\.{1,2}\/[\w\/-]+\.js)["'`]/g)) {
+            queue.push(new URL(imp[1], url).href);
+        }
+    }
+    return null;
+}
+
+function startInitRetries() {
+    if(initTimer) {
+        clearInterval(initTimer);
+        initTimer = null;
+    }
+    if(!otdSendInit) return;
+    let initTries = 0;
+    initTimer = setInterval(() => {
+        if(ready || solverErrored || ++initTries > 20) {
+            clearInterval(initTimer);
+            initTimer = null;
+            return;
+        }
+        if(otdSendInit) otdSendInit();
+    }, 1000);
+}
+
+function fallbackToRemoteSolver(reason) {
+    if(solverUsingRemote || ready) return false;
+    console.warn(`[OTD] ${reason}, falling back to the hosted solver`);
+    solverUsingRemote = true;
+    solverErrored = false;
+    ready = false;
+    if(initTimer) {
+        clearInterval(initTimer);
+        initTimer = null;
+    }
+    solverIframe.addEventListener('load', () => {
+        if(!ready && !solverErrored) startInitRetries();
+    }, { once: true });
+    solverIframe.src = OTD_REMOTE_SOLVER;
+    return true;
 }
 
 function waitForSolver(limitMs) {
@@ -155,6 +217,7 @@ async function solveChallenge(path, method) {
 window.addEventListener('message', e => {
     if(e.source !== solverIframe.contentWindow) return;
     let data = e.data;
+    if(!data || typeof data !== 'object') return;
     if(data.action === 'solved') {
         let { id, result } = data;
         if(solveCallbacks[id]) {
@@ -169,13 +232,25 @@ window.addEventListener('message', e => {
         }
     } else if(data.action === 'initError') {
         console.error('Solver init error:', data.error);
+        if(!OTD_IS_FIREFOX && !solverUsingRemote) {
+            fallbackToRemoteSolver(`local solver init failed (${data.error})`);
+            return;
+        }
         solverErrored = true;
+        if(initTimer) {
+            clearInterval(initTimer);
+            initTimer = null;
+        }
         for(let id in solveCallbacks) {
             solveCallbacks[id].reject('Solver errored');
             delete solveCallbacks[id];
         }
     } else if(data.action === 'ready') {
         ready = true;
+        if(initTimer) {
+            clearInterval(initTimer);
+            initTimer = null;
+        }
     }
 });
 
@@ -207,43 +282,75 @@ window.addEventListener('message', e => {
         } catch(e) {
             cached = null;
         }
-        let challengeData, vendorData, anims, verificationCode;
-        const cacheFresh = !!(cached && cached.savedAt && (Date.now() - cached.savedAt) < CACHE_TTL_MS &&
-            cached.challengeData && cached.vendorData && cached.verificationCode);
-        if(cacheFresh) {
-            challengeData = cached.challengeData;
-            vendorData = cached.vendorData;
-            anims = cached.anims || [];
+        let initData, anims, verificationCode;
+        const cacheWithinTtl = !!(cached && typeof cached === 'object' &&
+            typeof cached.savedAt === 'number' && (Date.now() - cached.savedAt) < CACHE_TTL_MS &&
+            typeof cached.verificationCode === 'string' && cached.verificationCode);
+        const hasCachedVite = !!(cacheWithinTtl &&
+            typeof cached.challengeUrl === 'string' &&
+            cached.challengeUrl.startsWith('https://abs.twimg.com/'));
+        const hasCachedWebpack = !!(cacheWithinTtl &&
+            typeof cached.challengeData === 'string' && cached.challengeData &&
+            typeof cached.vendorData === 'string' && cached.vendorData);
+        if(hasCachedVite) {
+            initData = { challengeUrl: cached.challengeUrl };
+            anims = Array.isArray(cached.anims) ? cached.anims : [];
+            verificationCode = cached.verificationCode;
+            console.log(`Using the cached challenge module (${cached.challengeUrl})`);
+        } else if(hasCachedWebpack) {
+            initData = { challenge: cached.challengeData, vendor: cached.vendorData };
+            anims = Array.isArray(cached.anims) ? cached.anims : [];
             verificationCode = cached.verificationCode;
             console.log(`Using the cached challenge data (${cached.challengeCode} / ${cached.vendorCode})`);
         } else {
             const homepageData = await fetch(`https://${location.hostname}/`).then(res => res.text());
             const dom = new DOMParser().parseFromString(homepageData, 'text/html');
             anims = Array.from(dom.querySelectorAll('svg[id^="loading-x"]')).map(svg => svg.outerHTML);
-            const vendorCode = homepageData.match(/vendor.(\w+).js"/)[1];
-            const challengePos = homepageData.match(/(\d+):"ondemand.s"/)[1];
-            const challengeCode = homepageData.match(new RegExp(`${challengePos}:"(\\w+)"`))[1];
             const meta = dom.querySelector('meta[name="twitter-site-verification"]');
             verificationCode = meta ? meta.content : '';
-            challengeData = await fetch(`https://abs.twimg.com/responsive-web/client-web/ondemand.s.${challengeCode}a.js`).then(res => res.text());
-            console.log(`Successfully fetched challenge data (${challengeCode} / ${challengeData.length})`);
-            vendorData = await fetch(`https://abs.twimg.com/responsive-web/client-web/vendor.${vendorCode}.js`).then(res => res.text());
-            console.log(`Successfully fetched vendor data (${vendorCode} / ${vendorData.length})`);
-            try {
-                localStorage.setItem(CACHE_KEY, JSON.stringify({
-                    savedAt: Date.now(), challengeCode, vendorCode, challengeData, vendorData, anims, verificationCode
-                }));
-            } catch(e) {
-                console.warn('Could not cache the challenge data:', e);
+            const vendorMatch = homepageData.match(/vendor.(\w+).js"/);
+            const entryMatch = homepageData.match(/https:\/\/abs\.twimg\.com\/[\w\/.-]+\/entry-client-[\w-]+\.js/);
+            if(vendorMatch) {
+                // webpack
+                const vendorCode = vendorMatch[1];
+                const challengePos = homepageData.match(/(\d+):"ondemand.s"/)[1];
+                const challengeCode = homepageData.match(new RegExp(`${challengePos}:"(\\w+)"`))[1];
+                const challengeData = await fetch(`https://abs.twimg.com/responsive-web/client-web/ondemand.s.${challengeCode}a.js`).then(res => res.text());
+                console.log(`Successfully fetched challenge data (${challengeCode} / ${challengeData.length})`);
+                const vendorData = await fetch(`https://abs.twimg.com/responsive-web/client-web/vendor.${vendorCode}.js`).then(res => res.text());
+                console.log(`Successfully fetched vendor data (${vendorCode} / ${vendorData.length})`);
+                initData = { challenge: challengeData, vendor: vendorData };
+                try {
+                    localStorage.setItem(CACHE_KEY, JSON.stringify({
+                        savedAt: Date.now(), challengeCode, vendorCode, challengeData, vendorData, anims, verificationCode
+                    }));
+                } catch(e) {
+                    console.warn('Could not cache the challenge data:', e);
+                }
+            } else if(entryMatch) {
+                // vite
+                const challengeUrl = findChallengeModuleInHtml(homepageData) || await findChallengeModule(entryMatch[0]);
+                if(!challengeUrl) throw new Error('Challenge module not found');
+                console.log(`Found challenge module (${challengeUrl})`);
+                initData = { challengeUrl };
+                try {
+                    localStorage.setItem(CACHE_KEY, JSON.stringify({
+                        savedAt: Date.now(), challengeUrl, anims, verificationCode
+                    }));
+                } catch(e) {
+                    console.warn('Could not cache the challenge data:', e);
+                }
+            } else {
+                throw new Error('Unknown client');
             }
         }
 
         function sendInit() {
+            if(!solverIframe.contentWindow) return;
             console.log('Sending init');
             solverIframe.contentWindow.postMessage({
                 action: 'init',
-                challenge: challengeData,
-                vendor: vendorData,
+                ...initData,
                 anims,
                 verificationCode,
             }, '*');
@@ -252,15 +359,10 @@ window.addEventListener('message', e => {
         // The iframe may not have finished loading when init is first posted, and a
         // message sent to a frame that is still loading is lost. Keep re-sending until
         // the solver answers, otherwise a slow cold start leaves the solver uninitialised.
-        let initTries = 0;
-        const initTimer = setInterval(() => {
-            if(ready || solverUsingRemote || ++initTries > 20) {
-                clearInterval(initTimer);
-                return;
-            }
-            sendInit();
-        }, 1000);
-        solverIframe.addEventListener('load', () => sendInit());
+        startInitRetries();
+        solverIframe.addEventListener('load', () => {
+            if(!ready && !solverErrored) sendInit();
+        });
         sendInit();
         // If the bundled solver never answers (a page CSP can refuse the
         // chrome-extension: frame, and a future X bundle can defeat the extraction),
@@ -269,12 +371,7 @@ window.addEventListener('message', e => {
         if(!OTD_IS_FIREFOX) {
             setTimeout(() => {
                 if(ready || solverUsingRemote) return;
-                console.warn('[OTD] local solver did not initialize, falling back to the hosted solver');
-                solverUsingRemote = true;
-                solverErrored = false;
-                ready = false;
-                solverIframe.addEventListener('load', () => otdSendInit && otdSendInit(), { once: true });
-                solverIframe.src = OTD_REMOTE_SOLVER;
+                fallbackToRemoteSolver('local solver did not initialize');
             }, 20000);
         }
     } catch (e) {

@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 
 const root = path.join(__dirname, '..');
-const solver = fs.readFileSync(path.join(root, 'solver.html'), 'utf8');
+const solver = fs.readFileSync(path.join(root, 'solver.html'), 'utf8').replace(/\r\n/g, '\n');
 
 const originCheck = `\t\t\tif (
 \t\t\t\tevent.origin !== "https://twitter.com" &&

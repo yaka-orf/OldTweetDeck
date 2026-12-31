@@ -14,8 +14,9 @@
 	<div id="anims"></div>
 	<script>
 		// Local copy of the solver, bundled with this fork so a change on the hosted
-		// copy cannot break the extension. Based on https://tweetdeck.dimden.dev/solver.html?4
-		// (fetched 2026-10-23), with the module lookup made independent of the chunk index.
+		// copy cannot break the extension. Based on https://tweetdeck.dimden.dev/solver.html?5
+		// (updated from ?4), supporting both Vite ESM challengeUrl and webpack bundles
+		// with the module lookup made independent of the chunk index.
 		//
 		// eval() is required here: the page has to run X's own vendor bundle and the
 		// patched challenge module, which are fetched as plain text. This file is declared
@@ -26,6 +27,17 @@
 
 		function sleep(ms) {
 			return new Promise((resolve) => setTimeout(resolve, ms));
+		}
+
+		function setPageData(data) {
+			let animsDiv = document.getElementById("anims");
+			for (let anim of (data.anims || [])) {
+				animsDiv.innerHTML += `\n${anim}`;
+			}
+			let verif = document.querySelector(
+				'meta[name="twitter-site-verification"]'
+			);
+			verif.content = data.verificationCode || "";
 		}
 
 		let inited = false;
@@ -44,18 +56,30 @@
 				try {
 					if (inited) return;
 					inited = true;
+					if (data.challengeUrl) {
+						// new vite client
+						let url = new URL(data.challengeUrl);
+						if (url.protocol !== "https:" || url.hostname !== "abs.twimg.com") {
+							throw new Error("Bad challenge url");
+						}
+						setPageData(data);
+						let mod = await import(url.href);
+						if (!mod || typeof mod.default !== "function") {
+							throw new Error("Challenge module default export not found");
+						}
+						solver = await mod.default();
+						if (typeof solver !== "function") {
+							throw new Error("Challenge solver factory did not return a function");
+						}
+						event.source.postMessage({ action: "ready" }, event.origin);
+						console.log("Solver initialized successfully");
+						return;
+					}
 					window.__SCRIPTS_LOADED__ = {
 						runtime: true
 					};
 					eval(data.vendor);
-					let animsDiv = document.getElementById("anims");
-					for (let anim of data.anims) {
-						animsDiv.innerHTML += `\n${anim}`;
-					}
-					let verif = document.querySelector(
-						'meta[name="twitter-site-verification"]'
-					);
-					verif.content = data.verificationCode;
+					setPageData(data);
 					const idMatch = data.challenge.match(/\.push\(\[\[\d+\],\{(\d+)[:(]/);
 					if (!idMatch) {
 						console.error('Module ID not found');
@@ -206,7 +230,7 @@
 					);
 				} catch (e) {
 					event.source.postMessage(
-						{ action: "error", error: e.message, id: data.id },
+						{ action: "error", error: e && e.message ? e.message : String(e), id: data.id },
 						event.origin
 					);
 				}
