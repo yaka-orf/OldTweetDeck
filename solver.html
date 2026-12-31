@@ -14,9 +14,9 @@
 	<div id="anims"></div>
 	<script>
 		// Local copy of the solver, bundled with this fork so a change on the hosted
-		// copy cannot break the extension. Based on https://tweetdeck.dimden.dev/solver.html?5
-		// (updated from ?4), supporting both Vite ESM challengeUrl and webpack bundles
-		// with the module lookup made independent of the chunk index.
+		// copy cannot break the extension. Based on https://tweetdeck.dimden.dev/solver.html?6
+		// (updated from ?4/?5), supporting both Vite ESM challengeUrl (+ importMap) and
+		// webpack bundles with the module lookup made independent of the chunk index.
 		//
 		// eval() is required here: the page has to run X's own vendor bundle and the
 		// patched challenge module, which are fetched as plain text. This file is declared
@@ -61,6 +61,19 @@
 						let url = new URL(data.challengeUrl);
 						if (url.protocol !== "https:" || url.hostname !== "abs.twimg.com") {
 							throw new Error("Bad challenge url");
+						}
+						if (typeof data.importMap === "string" && data.importMap.trim() && !document.querySelector('script[type="importmap"]')) {
+							try {
+								const parsedMap = JSON.parse(data.importMap);
+								if (parsedMap && typeof parsedMap === "object" && !Array.isArray(parsedMap)) {
+									const mapScript = document.createElement("script");
+									mapScript.type = "importmap";
+									mapScript.textContent = JSON.stringify(parsedMap);
+									document.head.appendChild(mapScript);
+								}
+							} catch (mapErr) {
+								console.warn("[OTD solver] ignoring invalid importmap:", mapErr);
+							}
 						}
 						setPageData(data);
 						let mod = await import(url.href);

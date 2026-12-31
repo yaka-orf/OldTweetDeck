@@ -5,7 +5,7 @@ let ready = false;
 
 // SOLVER_URL is replaced with the extension's own solver.html by injection.js.
 // The Firefox build has no sandbox page, so it keeps using the hosted solver.
-const OTD_REMOTE_SOLVER = "https://tweetdeck.dimden.dev/solver.html?5";
+const OTD_REMOTE_SOLVER = "https://tweetdeck.dimden.dev/solver.html?6";
 const OTD_IS_FIREFOX = navigator.userAgent.indexOf('Firefox') > -1;
 const OTD_LOCAL_SOLVER = "SOLVER_URL";
 let solverUsingRemote = OTD_IS_FIREFOX;
@@ -92,11 +92,12 @@ function findChallengeModuleInHtml(html) {
     return `${m[2]}${names[0]}.js`;
 }
 
-async function findChallengeModule(entryUrl) {
+async function findChallengeModule(entryUrl, imports = {}) {
     let queue = [entryUrl];
     let seen = new Set();
     while(queue.length && seen.size < 30) {
         let url = queue.shift();
+        url = imports[url] || url;
         if(seen.has(url)) continue;
         seen.add(url);
         let code = await fetch(url).then(res => res.text());
@@ -293,7 +294,9 @@ window.addEventListener('message', e => {
             typeof cached.challengeData === 'string' && cached.challengeData &&
             typeof cached.vendorData === 'string' && cached.vendorData);
         if(hasCachedVite) {
-            initData = { challengeUrl: cached.challengeUrl };
+            initData = cached.importMap
+                ? { challengeUrl: cached.challengeUrl, importMap: cached.importMap }
+                : { challengeUrl: cached.challengeUrl };
             anims = Array.isArray(cached.anims) ? cached.anims : [];
             verificationCode = cached.verificationCode;
             console.log(`Using the cached challenge module (${cached.challengeUrl})`);
@@ -308,7 +311,7 @@ window.addEventListener('message', e => {
             anims = Array.from(dom.querySelectorAll('svg[id^="loading-x"]')).map(svg => svg.outerHTML);
             const meta = dom.querySelector('meta[name="twitter-site-verification"]');
             verificationCode = meta ? meta.content : '';
-            const vendorMatch = homepageData.match(/vendor.(\w+).js"/);
+            const vendorMatch = homepageData.match(/\/vendor\.(\w+)\.js"/);
             const entryMatch = homepageData.match(/https:\/\/abs\.twimg\.com\/[\w\/.-]+\/entry-client-[\w-]+\.js/);
             if(vendorMatch) {
                 // webpack
@@ -329,13 +332,25 @@ window.addEventListener('message', e => {
                 }
             } else if(entryMatch) {
                 // vite
-                const challengeUrl = findChallengeModuleInHtml(homepageData) || await findChallengeModule(entryMatch[0]);
+                const importMap = dom.querySelector('script[type="importmap"]')?.textContent || null;
+                let imports = {};
+                if(importMap) {
+                    try {
+                        const parsed = JSON.parse(importMap);
+                        if(parsed && typeof parsed.imports === 'object' && parsed.imports) {
+                            imports = parsed.imports;
+                        }
+                    } catch(e) {
+                        console.warn('Could not parse challenge importmap:', e);
+                    }
+                }
+                const challengeUrl = findChallengeModuleInHtml(homepageData) || await findChallengeModule(entryMatch[0], imports);
                 if(!challengeUrl) throw new Error('Challenge module not found');
                 console.log(`Found challenge module (${challengeUrl})`);
-                initData = { challengeUrl };
+                initData = importMap ? { challengeUrl, importMap } : { challengeUrl };
                 try {
                     localStorage.setItem(CACHE_KEY, JSON.stringify({
-                        savedAt: Date.now(), challengeUrl, anims, verificationCode
+                        savedAt: Date.now(), challengeUrl, importMap, anims, verificationCode
                     }));
                 } catch(e) {
                     console.warn('Could not cache the challenge data:', e);
