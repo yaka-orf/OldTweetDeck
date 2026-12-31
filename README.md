@@ -104,8 +104,8 @@ The zips land in `build/`: `OldTweetDeckChrome.zip` and `OldTweetDeckFirefox.zip
   - Each refresh asks for 40 entries. X returns roughly 28 tweets plus promoted posts and cursors, so the visible gain is smaller than the number requested. The ranked feed does not change every minute, so pressing refresh twice in a row often shows the same tweets.
 - いいねタブとアクティビティ列は復元できません。その背後にあった API がなくなっています。
   - The Likes tab and the Activity column cannot be restored — the APIs behind them are gone.
-- `localStorage.OTDalwaysUseLocalFiles = '1'` を設定すると、TweetDeck の更新アセットを取らず、拡張と同梱したファイルのまま使います。
-  - `localStorage.OTDalwaysUseLocalFiles = '1'` keeps the extension on the files it shipped with instead of fetching TweetDeck's updated assets.
+- 起動アセット（`bundle.js` 等）は常に拡張と同梱したローカル版を使います（本家からの自動上書きは行いません）。更新を反映するときは拡張を入れ直すか再読み込みしてください（`OTDalwaysUseLocalFiles` の設定は不要です）。
+  - Startup assets (such as `bundle.js`) are always loaded from the bundled local files rather than fetched from upstream. Reload or reinstall the extension to pick up updates (`OTDalwaysUseLocalFiles` is no longer needed).
 
 ## クレジット / Credits
 
